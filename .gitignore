@@ -1,0 +1,27 @@
+# Runtime data, device credentials, and local TLS certificates (NEVER commit)
+companion/data/
+companion/certs/
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+vapid_keys.json
+.env
+.env.*
+
+# Virtual environments & dependencies
+companion/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+phase0-spike/out/
+.vscode/
+
+# Build & release outputs
+mobile/dist/
+release/
+*.zip
+*.log

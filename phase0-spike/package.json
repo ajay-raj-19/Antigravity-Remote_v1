@@ -1,0 +1,39 @@
+{
+  "name": "antigravity-remote-phase0-spike",
+  "displayName": "Antigravity Remote — Phase 0 Feasibility Spike",
+  "description": "Minimal diagnostic extension to validate Antigravity IDE environment, conversation store, local RPC, and isolated prompt injection.",
+  "version": "0.0.1",
+  "publisher": "antigravity-remote-local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:antigravitySpike.runDiagnostics",
+    "onCommand:antigravitySpike.testPromptInjection"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "antigravitySpike.runDiagnostics",
+        "title": "Antigravity Phase 0: Run Read-Only Diagnostics"
+      },
+      {
+        "command": "antigravitySpike.testPromptInjection",
+        "title": "Antigravity Phase 0: Test Isolated Prompt Injection"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}
