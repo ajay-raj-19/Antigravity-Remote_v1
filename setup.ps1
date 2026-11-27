@@ -2,7 +2,8 @@ param(
     [int]$Port = 8765,
     [switch]$RebuildUi,
     [switch]$ForceCerts,
-    [switch]$InstallAutoStart
+    [switch]$InstallAutoStart,
+    [switch]$InstallShortcut
 )
 
 $ErrorActionPreference = "Stop"
@@ -101,6 +102,10 @@ if (-not $FwRule) {
 
 if ($InstallAutoStart) {
     & (Join-Path $CompanionDir "scripts\install_windows_task.ps1") -Port $Port
+}
+
+if ($InstallShortcut) {
+    & (Join-Path $CompanionDir "scripts\install_shortcut.ps1") -Port $Port
 }
 
 Write-Host ""

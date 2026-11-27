@@ -4,67 +4,99 @@ Control **Google Antigravity IDE** from your Android phone over LAN Wi-Fi or an 
 
 ---
 
-## Quick Start (Windows 10/11 + Android Chrome)
+## Requirements (Windows PC)
+
+- **Windows 10 / 11**
+- **[Python 3.11+](https://www.python.org/downloads/)** *(check **"Add Python to PATH"** during installation)*
+- **[Google Antigravity IDE](https://antigravity.google/)** installed on Windows
+- **[Node.js 18 LTS+](https://nodejs.org/)** *(only required if installing from GitHub source; not needed for the pre-built Release ZIP)*
+
+---
+
+## Installation
 
 ### Option A — Easiest (Pre-built Release ZIP — Python only)
-> Best for sharing with friends who don't want to install Node.js.
+> Best if you don't want to install Node.js.
 
-1. **Install prerequisites:**
-   - [Python 3.11+](https://www.python.org/downloads/) (check **Add Python to PATH** during install)
-   - [Google Antigravity IDE](https://antigravity.google/) installed on Windows
-2. **Extract** `AntigravityRemote-win64.zip` into a folder (e.g. `C:\AntigravityRemote`).
-3. **Run one-time setup** in PowerShell inside that folder:
+1. Download **`AntigravityRemote-win64.zip`** from the [Releases](https://github.com/ajay-raj-19/antigravity-remote/releases) page and extract it (for example, to `C:\AntigravityRemote`).
+2. Open **PowerShell** inside the extracted folder.
+   *(If Windows blocks `.ps1` scripts, allow them once for your user account:)*
    ```powershell
-   .\setup.ps1
+   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
    ```
-   *(Creates `companion\.venv`, installs Python packages, generates your own local HTTPS/TLS certs, and configures Windows Firewall if run as Admin.)*
-4. **Start everything daily** with one command:
+3. Run the one-time setup with the **1-click IDE shortcut**:
    ```powershell
-   .\start.ps1
+   .\setup.ps1 -InstallShortcut
    ```
-   This launches Antigravity IDE with `--remote-debugging-port=9222`, starts the HTTPS companion on port `8765`, and opens `https://localhost:8765/pair` in your browser.
+   This automatically:
+   - Creates `companion\.venv` and installs all Python dependencies
+   - Generates your own local HTTPS/TLS certificate in `companion\certs\`
+   - Uses the pre-built mobile UI in `mobile\dist\`
+   - Adds an Inbound Firewall rule for TCP port `8765` (if run as Administrator)
+   - Creates the **"Antigravity Remote IDE"** shortcut on your Desktop & Start Menu
+
+### Option B — From GitHub Source (Python + Node.js)
+
+1. Clone the repository and enter the folder:
+   ```powershell
+   git clone https://github.com/ajay-raj-19/antigravity-remote.git
+   cd antigravity-remote
+   ```
+2. *(First time only, if PowerShell blocks local scripts:)*
+   ```powershell
+   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   ```
+3. Run the one-time setup (builds the React/Vite PWA, sets up `companion\.venv`, generates local HTTPS certs, and creates the 1-click Desktop/Start Menu shortcut):
+   ```powershell
+   .\setup.ps1 -InstallShortcut
+   ```
 
 ---
 
-### Option B — From GitHub Source (Developers)
-Requires **Python 3.11+** and **Node.js 18+**:
+## Daily Usage
 
+### Recommended: 1-Click IDE Shortcut (No Terminal Needed)
+Double-click **"Antigravity Remote IDE"** on your Desktop or Start Menu.
+- Opens **Antigravity IDE** with Remote CDP enabled (`--remote-debugging-port=9222`).
+- Silently starts the HTTPS companion server in the background on port `8765` (no PowerShell window).
+- Automatically stops the background companion when you close all Antigravity IDE windows.
+
+*(Note: If Antigravity IDE was already open without Remote CDP, a prompt asks to close & relaunch it with CDP enabled.)*
+
+### Alternative: Terminal Launcher
+If you prefer starting from PowerShell (for example, when first pairing or developing):
 ```powershell
-git clone https://github.com/ajay-raj-19/antigravity-remote.git
-cd antigravity-remote
-.\setup.ps1
 .\start.ps1
 ```
-
-`setup.ps1` automatically builds `mobile/dist`, sets up `companion/.venv`, and generates your local TLS certificates.
+This launches Antigravity IDE with CDP port `9222`, starts the companion server on port `8765`, and opens `https://localhost:8765/pair` in your browser.
 
 ---
 
-## Pairing Your Android Phone
+## Pairing Your Android Phone (First Time)
 
-1. Make sure your laptop and Android phone are on the **same Wi-Fi network**.
-2. On your laptop, open `https://localhost:8765/pair` (opened automatically by `.\start.ps1`).
-3. On your phone's Chrome browser, open the **LAN URL** shown on the pairing page (for example, `https://192.168.1.42:8765`).
-   - On the first visit, Chrome will show a self-signed certificate notice — tap **Advanced → Proceed**.
-4. Open the **left drawer → Pairing & Settings**, tap **Scan Pairing QR** (or enter the **6-character short code**), and tap **Pair**.
-5. *(Optional)* Tap Chrome's menu → **Install app** to add **Antigravity Remote** to your home screen as a PWA.
+1. Connect your Windows PC and Android phone to the **same Wi-Fi network**.
+2. Start Antigravity Remote and open **`https://localhost:8765/pair`** in your PC browser to view your **Pairing QR code** and **6-character short code**.
+3. On your Android phone, open Chrome and navigate to the **LAN URL** shown on the pairing page (for example, `https://192.168.1.42:8765`).
+   - On the first visit, Chrome displays a warning for your local self-signed HTTPS certificate — tap **Advanced → Proceed**.
+4. In the mobile app, open the **left drawer → Pairing & Settings**, tap **Scan Pairing QR** (or enter the **6-character short code**), and tap **Pair**.
+5. *(Optional, recommended)* Tap Chrome's `⋮` menu → **Add to Home screen / Install app** to install **Antigravity Remote** as a full-screen standalone PWA and enable **Web Push Notifications** in Settings.
 
 ---
 
 ## Off-LAN Access (5G / Away from Home)
 
-Never expose port `8765` directly to the public internet. Use an outbound-only encrypted tunnel instead:
+Never expose port `8765` directly to the public internet or forward router ports. Use an encrypted outbound tunnel instead:
 
-### Cloudflare Tunnel (Zero setup on phone)
+### Cloudflare Tunnel (Zero extra apps on phone)
 1. Install `cloudflared`: `winget install Cloudflare.cloudflared`
-2. Run in a second terminal:
+2. While Antigravity Remote is running, start the tunnel in PowerShell:
    ```powershell
    .\companion\scripts\start_tunnel.ps1 -Provider cloudflare
    ```
-3. Paste the generated `https://*.trycloudflare.com` URL into **Pairing & Settings → Off-LAN / Remote Tunnel** on your phone (or set `$env:AG_REMOTE_PUBLIC_URL` before starting the companion so `/pair` QR codes use it directly).
+3. Copy the generated `https://*.trycloudflare.com` URL and paste it into **Pairing & Settings → Off-LAN / Remote Tunnel** on your phone (or pair fresh over that URL using the 6-character short code from `https://localhost:8765/pair`).
 
-### Tailscale (Private Mesh VPN)
-1. Install Tailscale on both your Windows laptop and Android phone.
+### Tailscale (Private Mesh VPN — Static URL)
+1. Install Tailscale on both your Windows PC and Android phone and sign in to the same Tailnet.
 2. Run:
    ```powershell
    .\companion\scripts\start_tunnel.ps1 -Provider tailscale
@@ -76,22 +108,26 @@ Never expose port `8765` directly to the public internet. Use an outbound-only e
 
 | Task | Command |
 | :--- | :--- |
-| One-time setup (or upgrade + backup DB) | `.\setup.ps1` |
+| One-time setup (without creating Desktop shortcut) | `.\setup.ps1` |
+| Setup + 1-click **"Antigravity Remote IDE"** shortcut | `.\setup.ps1 -InstallShortcut` |
+| Create or reinstall only the 1-click IDE shortcut | `.\companion\scripts\install_shortcut.ps1` |
+| Remove the Desktop & Start Menu IDE shortcuts | `.\companion\scripts\install_shortcut.ps1 -Remove` |
 | Setup + auto-start companion at Windows login | `.\setup.ps1 -InstallAutoStart` |
-| Daily start (IDE + Companion + Pairing page) | `.\start.ps1` |
+| Remove Windows login auto-start task | `.\companion\scripts\uninstall_windows_task.ps1` |
+| Terminal start (IDE + Companion + `/pair` page) | `.\start.ps1` |
+| Restart companion only (keep open IDE & browser) | `.\start.ps1 -NoIdeLaunch -NoBrowser` |
 | Dev mode with auto-reload on Python edits | `.\start.ps1 -Reload` |
 | Rebuild mobile PWA UI after frontend edits | `.\setup.ps1 -RebuildUi` |
 | Regenerate LAN TLS certs (e.g. new Wi-Fi IP) | `.\setup.ps1 -ForceCerts` |
 | Package a clean public Release ZIP (no secrets) | `.\companion\scripts\package_release.ps1` |
-| Remove Windows login auto-start task | `.\companion\scripts\uninstall_windows_task.ps1` |
 
 ---
 
 ## Sharing Your Copy Publicly
 
-Never share `companion/data/`, `companion/certs/`, `companion/.venv/`, or `mobile/node_modules/` — those contain your private pairing keys and local certificates.
+Never share `companion/data/`, `companion/certs/`, `companion/.venv/`, `mobile/node_modules/`, or `.env` — those contain your private pairing keys and local certificates.
 
-To create a clean, ready-to-share ZIP for friends (including pre-built `mobile/dist` so they don't need Node.js):
+To build a clean, ready-to-share ZIP for friends (including pre-built `mobile/dist` so they don't need Node.js):
 ```powershell
 .\companion\scripts\package_release.ps1
 ```
@@ -101,9 +137,10 @@ This outputs `release\AntigravityRemote-win64.zip`.
 
 ## Troubleshooting
 
-- **Phone cannot reach `https://<LAN-IP>:8765`:** Allow TCP port `8765` through Windows Defender Firewall on **Private** networks (or run `.\setup.ps1` in an Administrator PowerShell).
-- **Phone says "CDP port 9222 not detected" (read-only):** Close **all** Antigravity IDE windows completely, then relaunch via `.\start.ps1` (or `.\companion\scripts\launch_antigravity_cdp.ps1`) so `--remote-debugging-port=9222` takes effect.
+- **Phone cannot reach `https://<LAN-IP>:8765`:** Allow TCP port `8765` through Windows Defender Firewall on **Private** networks (or re-run `.\setup.ps1` in an Administrator PowerShell).
+- **Phone says "CDP port 9222 not detected" (read-only mode):** Close **all** Antigravity IDE windows completely, then launch via the **Antigravity Remote IDE** shortcut (or `.\start.ps1`) so `--remote-debugging-port=9222` takes effect.
 - **Script execution disabled in PowerShell:** Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+- **Companion logs when started from the shortcut:** Check `companion\data\companion-launcher.out.log` and `companion\data\companion-launcher.err.log`.
 
 ---
 

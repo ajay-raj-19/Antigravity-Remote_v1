@@ -132,6 +132,91 @@ class AntigravityIdeAdapter(AntigravityAdapter):
             pass
         return []
 
+    _MAIN_PANE_HELPER_JS = """
+            const _findMainPane = () => {
+                const srEls = [...document.querySelectorAll('.sr-only')];
+                const srText = (el) => (el.innerText || el.textContent || '').trim();
+                const mainLogSr = srEls.find((el) => srText(el) === 'Conversation Log');
+                const sideLogSr = srEls.find((el) => /side question conversation log/i.test(srText(el)));
+                let mainPane = document;
+                if (sideLogSr) {
+                    if (mainLogSr) {
+                        let cur = mainLogSr;
+                        while (cur.parentElement && !cur.parentElement.contains(sideLogSr)) {
+                            cur = cur.parentElement;
+                        }
+                        mainPane = cur;
+                    } else {
+                        let sideCur = sideLogSr;
+                        while (sideCur.parentElement) {
+                            const parent = sideCur.parentElement;
+                            const other = [...parent.children].find(
+                                (ch) =>
+                                    ch !== sideCur &&
+                                    !ch.contains(sideLogSr) &&
+                                    ch.querySelector('.agy-user-bubble, [role="combobox"][aria-label="Message input"], button[aria-label^="Select model"]') !== null
+                            );
+                            if (other) {
+                                mainPane = other;
+                                break;
+                            }
+                            sideCur = parent;
+                        }
+                    }
+                }
+                let turnRoot = mainLogSr && mainLogSr.parentElement ? mainLogSr.parentElement : null;
+                if (!turnRoot) {
+                    const bubbles = [...mainPane.querySelectorAll('.agy-user-bubble')];
+                    if (bubbles.length === 1) {
+                        let cur = bubbles[0];
+                        while (cur.parentElement && cur.parentElement !== mainPane) {
+                            if (cur.classList && cur.classList.contains('flex') && cur.classList.contains('items-start')) {
+                                turnRoot = cur.parentElement;
+                                break;
+                            }
+                            cur = cur.parentElement;
+                        }
+                        if (!turnRoot) {
+                            cur = bubbles[0].parentElement;
+                            while (cur && cur !== mainPane) {
+                                if (cur.querySelectorAll('.px-2.py-1, .prose').length > 0 && cur.parentElement) {
+                                    turnRoot = cur.parentElement;
+                                    break;
+                                }
+                                cur = cur.parentElement;
+                            }
+                        }
+                    } else if (bubbles.length > 1) {
+                        let root = bubbles[0];
+                        while (root && root !== mainPane && !bubbles.every((b) => root.contains(b))) {
+                            root = root.parentElement;
+                        }
+                        if (root) turnRoot = root;
+                    }
+                }
+                return { mainPane, turnRoot };
+            };
+    """
+
+    def _pick_session_target(
+        self,
+        targets: list[dict[str, Any]],
+        session_id: str | None = None,
+        *,
+        fallback_to_any: bool = False,
+    ) -> dict[str, Any] | None:
+        if session_id:
+            for t in targets:
+                t_url = str(t.get("url", ""))
+                if (
+                    f"/c/{session_id}" in t_url
+                    and "extensionView=true" in t_url
+                    and "settings-standalone" not in t_url
+                    and t.get("webSocketDebuggerUrl")
+                ):
+                    return t
+        return self._pick_agent_target(targets) if fallback_to_any else None
+
     def _pick_agent_target(self, targets: list[dict[str, Any]]) -> dict[str, Any] | None:
         # Phase 0 verified: Agent panel lives in an iframe served by agy hub with extensionView=true
         # Avoid settings-standalone iframes.
@@ -323,103 +408,98 @@ class AntigravityIdeAdapter(AntigravityAdapter):
     async def get_live_state(self, session_id: str) -> dict[str, Any]:
         """Extract live activity state, tool progress label, and ordered messages from the Agent iframe."""
         targets = await self._find_cdp_targets()
-        target = next(
-            (
-                t
-                for t in targets
-                if f"/c/{session_id}" in str(t.get("url", ""))
-                and "extensionView=true" in str(t.get("url", ""))
-                and "settings-standalone" not in str(t.get("url", ""))
-                and t.get("webSocketDebuggerUrl")
-            ),
-            None,
-        )
+        target = self._pick_session_target(targets, session_id, fallback_to_any=False)
         if not target:
             return {"activity_state": "idle", "activity_label": "", "messages": []}
 
-        js = """(() => {
-            const cancelBtn = document.querySelector('button[aria-label^="Cancel"]');
+        js = f"""(() => {{
+            {self._MAIN_PANE_HELPER_JS}
+            const {{ mainPane, turnRoot }} = _findMainPane();
+            const cancelBtn = mainPane.querySelector('button[aria-label^="Cancel"]');
             const isGenerating = !!(cancelBtn && cancelBtn.getBoundingClientRect().width > 0);
 
             let activityLabel = '';
             let activityState = isGenerating ? 'thinking' : 'idle';
-            if (isGenerating) {
-                const statusBtns = [...document.querySelectorAll('button')].filter(b => {
+            if (isGenerating) {{
+                const statusBtns = [...mainPane.querySelectorAll('button')].filter(b => {{
                     const t = (b.innerText || '').trim();
                     return /^(Running|Reading|Editing|Searching|Working|Thinking|Creating|Deleting|Explored)/i.test(t)
                         && b.getBoundingClientRect().width > 0;
-                });
-                if (statusBtns.length) {
+                }});
+                if (statusBtns.length) {{
                     activityLabel = (statusBtns[statusBtns.length - 1].innerText || '').trim().split(/\\r?\\n/)[0].slice(0, 80);
-                    if (/^(Running|Reading|Editing|Searching|Creating|Deleting)/i.test(activityLabel)) {
+                    if (/^(Running|Reading|Editing|Searching|Creating|Deleting)/i.test(activityLabel)) {{
                         activityState = 'tool_running';
-                    }
-                }
+                    }}
+                }}
                 if (!activityLabel) activityLabel = 'Thinking…';
-            }
+            }}
 
-            const bubbles = [...document.querySelectorAll('.agy-user-bubble')];
+            const isVisibleNode = (node) => {{
+                if (!node) return false;
+                if (node.classList && node.classList.contains('hidden')) return false;
+                if (node.closest && node.closest('.hidden')) return false;
+                const cs = window.getComputedStyle(node);
+                return cs.display !== 'none' && cs.visibility !== 'hidden';
+            }};
+
             const messages = [];
-            if (bubbles.length) {
-                let root = bubbles[0];
-                while (root && !bubbles.every(b => root.contains(b))) {
-                    root = root.parentElement;
-                }
-                if (root) {
-                    let idx = 0;
-                    for (const turn of root.children) {
-                        if (turn.classList && turn.classList.contains('sr-only')) continue;
-                        const userEl = turn.querySelector('.agy-user-bubble');
-                        const userTxt = userEl ? (userEl.innerText || '').trim() : '';
-                        if (userTxt) {
-                            messages.push({
-                                id: `dom_u_${idx}`,
-                                role: 'user',
-                                content: userTxt.slice(0, 6000),
-                            });
-                        }
+            if (turnRoot) {{
+                let idx = 0;
+                for (const turn of turnRoot.children) {{
+                    if (turn.classList && turn.classList.contains('sr-only')) continue;
+                    const userEl = turn.querySelector('.agy-user-bubble');
+                    const userTxt = userEl ? (userEl.innerText || '').trim() : '';
+                    if (userTxt) {{
+                        messages.push({{
+                            id: `dom_u_${{idx}}`,
+                            role: 'user',
+                            content: userTxt.slice(0, 6000),
+                        }});
+                    }}
 
-                        const proseEls = [...turn.querySelectorAll('.px-2.py-1, .prose')];
-                        const seen = new Set();
-                        const parts = [];
-                        for (const p of proseEls) {
-                            if (userEl && (userEl.contains(p) || p.contains(userEl))) continue;
-                            if (p.closest('.agy-user-bubble, fieldset')) continue;
-                            if (proseEls.some(other => other !== p && other.contains(p))) continue;
-                            const t = (p.innerText || '').trim();
-                            if (t && !seen.has(t)) {
-                                seen.add(t);
-                                parts.push(t);
-                            }
-                        }
-                        let agentTxt = parts.join('\\n\\n').trim();
-                        if (!agentTxt) {
-                            const stepCol = turn.querySelector('.flex.flex-col.gap-0\\\\.5');
-                            if (stepCol) {
-                                const rawParts = [];
-                                for (const ch of stepCol.children) {
-                                    if (ch.tagName === 'FIELDSET') continue;
-                                    if (ch.querySelector('.agy-user-bubble') || ch.classList.contains('mb-1')) continue;
-                                    let t = (ch.innerText || '').trim();
-                                    t = t.replace(/^(Agent said|Agent working)\\s*/i, '').trim();
-                                    if (t) rawParts.push(t);
-                                }
-                                agentTxt = rawParts.join('\\n\\n').trim();
-                            }
-                        }
-                        if (agentTxt) {
-                            messages.push({
-                                id: `dom_a_${idx}`,
-                                role: 'agent',
-                                content: agentTxt.slice(-8000),
-                            });
-                        }
-                        idx++;
-                    }
-                }
-            }
-            return { activity_state: activityState, activity_label: activityLabel, messages };
-        })()"""
+                    const proseEls = [...turn.querySelectorAll('.px-2.py-1, .prose')];
+                    const seen = new Set();
+                    const parts = [];
+                    for (const p of proseEls) {{
+                        if (userEl && (userEl.contains(p) || p.contains(userEl))) continue;
+                        if (p.closest('.agy-user-bubble, fieldset')) continue;
+                        if (!isVisibleNode(p)) continue;
+                        if (proseEls.some(other => other !== p && isVisibleNode(other) && other.contains(p))) continue;
+                        const t = (p.innerText || '').trim();
+                        if (t && !seen.has(t)) {{
+                            seen.add(t);
+                            parts.push(t);
+                        }}
+                    }}
+                    let agentTxt = parts.join('\\n\\n').trim();
+                    if (!agentTxt) {{
+                        const stepCol = turn.querySelector('.flex.flex-col.gap-0\\\\.5');
+                        if (stepCol) {{
+                            const rawParts = [];
+                            for (const ch of stepCol.children) {{
+                                if (ch.tagName === 'FIELDSET') continue;
+                                if (ch.querySelector('.agy-user-bubble') || ch.classList.contains('mb-1')) continue;
+                                if (!isVisibleNode(ch)) continue;
+                                let t = (ch.innerText || '').trim();
+                                t = t.replace(/^(Agent said|Agent working)\\s*/i, '').trim();
+                                if (t) rawParts.push(t);
+                            }}
+                            agentTxt = rawParts.join('\\n\\n').trim();
+                        }}
+                    }}
+                    if (agentTxt) {{
+                        messages.push({{
+                            id: `dom_a_${{idx}}`,
+                            role: 'agent',
+                            content: agentTxt.slice(-12000),
+                        }});
+                    }}
+                    idx++;
+                }}
+            }}
+            return {{ activity_state: activityState, activity_label: activityLabel, messages }};
+        }})()"""
         try:
             async with websockets.connect(str(target["webSocketDebuggerUrl"]), max_size=4 * 1024 * 1024) as ws:
                 res = await self._cdp_call(
@@ -453,27 +533,19 @@ class AntigravityIdeAdapter(AntigravityAdapter):
 
     async def cancel_session(self, session_id: str) -> dict[str, Any]:
         targets = await self._find_cdp_targets()
-        target = next(
-            (
-                t
-                for t in targets
-                if f"/c/{session_id}" in str(t.get("url", ""))
-                and "extensionView=true" in str(t.get("url", ""))
-                and "settings-standalone" not in str(t.get("url", ""))
-                and t.get("webSocketDebuggerUrl")
-            ),
-            None,
-        ) or self._pick_agent_target(targets)
+        target = self._pick_session_target(targets, session_id, fallback_to_any=True)
         if not target or not target.get("webSocketDebuggerUrl"):
             return {"ok": False, "reason": "Antigravity Agent CDP target offline."}
-        js = """(() => {
-            const btn = document.querySelector('button[aria-label^="Cancel"]');
-            if (!btn || btn.getBoundingClientRect().width <= 0) {
-                return { ok: false, reason: 'No active generation to cancel.' };
-            }
+        js = f"""(() => {{
+            {self._MAIN_PANE_HELPER_JS}
+            const {{ mainPane }} = _findMainPane();
+            const btn = mainPane.querySelector('button[aria-label^="Cancel"]') || document.querySelector('button[aria-label^="Cancel"]');
+            if (!btn || btn.getBoundingClientRect().width <= 0) {{
+                return {{ ok: false, reason: 'No active generation to cancel.' }};
+            }}
             btn.click();
-            return { ok: true };
-        })()"""
+            return {{ ok: true }};
+        }})()"""
         try:
             async with websockets.connect(str(target["webSocketDebuggerUrl"]), max_size=4 * 1024 * 1024) as ws:
                 res = await self._cdp_call(
@@ -536,7 +608,7 @@ class AntigravityIdeAdapter(AntigravityAdapter):
             return {"accepted": False, "reason": "Prompt text is empty."}
 
         targets = await self._find_cdp_targets()
-        target = self._pick_agent_target(targets)
+        target = self._pick_session_target(targets, session_id, fallback_to_any=True)
         if not target or not target.get("webSocketDebuggerUrl"):
             return {
                 "accepted": False,
@@ -549,13 +621,15 @@ class AntigravityIdeAdapter(AntigravityAdapter):
         ws_url = str(target["webSocketDebuggerUrl"])
         try:
             async with websockets.connect(ws_url, max_size=4 * 1024 * 1024) as ws:
-                focus_js = """(() => {
+                focus_js = f"""(() => {{
+                  {self._MAIN_PANE_HELPER_JS}
+                  const {{ mainPane }} = _findMainPane();
                   const sel = '[role="combobox"][aria-label="Message input"], [contenteditable="true"][role="textbox"], [contenteditable="true"]';
-                  const el = document.querySelector(sel);
-                  if (!el) return { found: false };
+                  const el = mainPane.querySelector(sel) || document.querySelector(sel);
+                  if (!el) return {{ found: false }};
                   el.focus();
-                  return { found: true, tag: el.tagName, aria: el.getAttribute('aria-label') || '' };
-                })()"""
+                  return {{ found: true, tag: el.tagName, aria: el.getAttribute('aria-label') || '' }};
+                }})()"""
                 focus_res = await self._cdp_call(
                     ws,
                     1,
@@ -856,10 +930,12 @@ class AntigravityIdeAdapter(AntigravityAdapter):
             return {"current": "", "models": [], "note": "Antigravity Agent CDP target offline."}
 
         if not include_menu:
-            read_only_js = """(() => {
-                const btn = document.querySelector('button[aria-label^="Select model"]');
-                return { current: btn ? (btn.innerText || '').trim() : '', models: [] };
-            })()"""
+            read_only_js = f"""(() => {{
+                {self._MAIN_PANE_HELPER_JS}
+                const {{ mainPane }} = _findMainPane();
+                const btn = mainPane.querySelector('button[aria-label^="Select model"]') || document.querySelector('button[aria-label^="Select model"]');
+                return {{ current: btn ? (btn.innerText || '').trim() : '', models: [] }};
+            }})()"""
             try:
                 async with websockets.connect(str(target["webSocketDebuggerUrl"]), max_size=4 * 1024 * 1024) as ws:
                     res = await self._cdp_call(
@@ -875,16 +951,18 @@ class AntigravityIdeAdapter(AntigravityAdapter):
                 return {"current": "", "models": []}
             return {"current": "", "models": []}
 
-        js = """(async () => {
-            const btn = document.querySelector('button[aria-label^="Select model"]');
-            if (!btn) return { current: '', models: [] };
+        js = f"""(async () => {{
+            {self._MAIN_PANE_HELPER_JS}
+            const {{ mainPane }} = _findMainPane();
+            const btn = mainPane.querySelector('button[aria-label^="Select model"]') || document.querySelector('button[aria-label^="Select model"]');
+            if (!btn) return {{ current: '', models: [] }};
             const current = (btn.innerText || '').trim();
             btn.click();
             await new Promise(r => setTimeout(r, 220));
             const items = [...document.querySelectorAll('[role="menuitem"]')];
             const effortRe = /^(low|medium|high|extra high)$/i;
             const models = [];
-            for (const el of items) {
+            for (const el of items) {{
                 const lines = (el.innerText || '').split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
                 if (!lines.length) continue;
                 const name = lines[0];
@@ -893,18 +971,18 @@ class AntigravityIdeAdapter(AntigravityAdapter):
                 const rest = lines.slice(1);
                 const effortLine = rest.find(l => effortRe.test(l)) || '';
                 const tag = rest.filter(l => !effortRe.test(l)).join(' · ');
-                models.push({
+                models.push({{
                     id: name,
                     name,
                     tag,
                     supports_effort: supportsEffort,
                     effort: effortLine,
                     efforts: supportsEffort ? ['Low', 'Medium', 'High', 'Extra High'] : [],
-                });
-            }
+                }});
+            }}
             btn.click();
-            return { current, models };
-        })()"""
+            return {{ current, models }};
+        }})()"""
         try:
             async with websockets.connect(str(target["webSocketDebuggerUrl"]), max_size=4 * 1024 * 1024) as ws:
                 res = await self._cdp_call(
@@ -937,9 +1015,11 @@ class AntigravityIdeAdapter(AntigravityAdapter):
         target_json = json.dumps(cleaned)
         effort_json = json.dumps(cleaned_effort)
         js = f"""(async () => {{
+            {self._MAIN_PANE_HELPER_JS}
+            const {{ mainPane }} = _findMainPane();
             const wanted = {target_json}.toLowerCase();
             const wantedEffort = {effort_json}.toLowerCase();
-            const btn = document.querySelector('button[aria-label^="Select model"]');
+            const btn = mainPane.querySelector('button[aria-label^="Select model"]') || document.querySelector('button[aria-label^="Select model"]');
             if (!btn) return {{ ok: false, reason: 'Model selector button not found in IDE.' }};
             btn.click();
             await new Promise(r => setTimeout(r, 220));
