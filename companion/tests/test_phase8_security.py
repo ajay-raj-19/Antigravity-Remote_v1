@@ -11,6 +11,7 @@ from app.main import create_app
 from app.push import VapidPushManager
 from app.secrets_store import protect_secret, unprotect_secret
 from app.security import b64url_encode
+from app import tunnel
 
 
 class Phase8MockAdapter(AntigravityAdapter):
@@ -66,7 +67,7 @@ def test_phase8_security_headers_dpapi_rate_limit_tunnel_and_heartbeat(
     monkeypatch.setenv("AG_REMOTE_DISABLE_MDNS", "1")
     monkeypatch.setenv("AG_REMOTE_DISABLE_WATCHER", "1")
     monkeypatch.setenv("AG_REMOTE_DISABLE_TUNNEL_PROBE", "1")
-    monkeypatch.setenv("AG_REMOTE_PUBLIC_URL", "https://antigravity-test.trycloudflare.com")
+    monkeypatch.setenv("AG_REMOTE_PUBLIC_URL", "https://antigravity-test.example.ts.net")
 
     # 1. Secret protection roundtrip + encrypted VAPID file storage
     protected = protect_secret("super-secret-vapid-pem")
@@ -100,9 +101,9 @@ def test_phase8_security_headers_dpapi_rate_limit_tunnel_and_heartbeat(
         assert "no-store" in disc.headers["cache-control"]
         body = disc.json()
         assert body["remote_available"] is True
-        assert body["tunnel_mode"] == "cloudflare"
-        assert body["remote_url"] == "https://antigravity-test.trycloudflare.com"
-        assert body["recommended_url"] == "https://antigravity-test.trycloudflare.com"
+        assert body["tunnel_mode"] == "tailscale"
+        assert body["remote_url"] == "https://antigravity-test.example.ts.net"
+        assert body["recommended_url"] == "https://antigravity-test.example.ts.net"
 
         # 3. Rate limiting on REST mutations (limit=2)
         assert client.post("/api/sessions/s1/cancel", headers=headers).status_code == 200
@@ -117,3 +118,74 @@ def test_phase8_security_headers_dpapi_rate_limit_tunnel_and_heartbeat(
             ws.send_json({"type": "ping"})
             pong = ws.receive_json()
             assert pong["type"] == "pong"
+
+
+def test_tailscale_serve_and_direct_detection(monkeypatch) -> None:
+    monkeypatch.delenv("AG_REMOTE_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("AG_REMOTE_DISABLE_TUNNEL_PROBE", raising=False)
+    monkeypatch.setattr(tunnel, "_find_tailscale_bin", lambda: "tailscale")
+
+    class _FakeProc:
+        def __init__(self, stdout: str, returncode: int = 0) -> None:
+            self.stdout = stdout
+            self.returncode = returncode
+
+    # 1. With Tailscale Serve proxying 127.0.0.1:8765 -> port 443 HTTPS URL (no :8765)
+    def _fake_run_serve(cmd, **_kwargs):
+        if cmd[:2] == ["tailscale", "status"]:
+            return _FakeProc(
+                json.dumps(
+                    {
+                        "Self": {
+                            "Online": True,
+                            "DNSName": "my-pc.tailnet.ts.net.",
+                            "TailscaleIPs": ["100.64.0.12", "fd7a::12"],
+                        }
+                    }
+                )
+            )
+        if cmd[:3] == ["tailscale", "serve", "status"]:
+            return _FakeProc(
+                json.dumps(
+                    {
+                        "Web": {
+                            "my-pc.tailnet.ts.net:443": {
+                                "Handlers": {"/": {"Proxy": "https+insecure://127.0.0.1:8765"}}
+                            }
+                        }
+                    }
+                )
+            )
+        return _FakeProc("", 1)
+
+    monkeypatch.setattr(tunnel.subprocess, "run", _fake_run_serve)
+    serve_status = tunnel.get_remote_status(8765, "https")
+    assert serve_status["remote_available"] is True
+    assert serve_status["tunnel_mode"] == "tailscale"
+    assert serve_status["serve_active"] is True
+    assert serve_status["remote_url"] == "https://my-pc.tailnet.ts.net"
+    assert serve_status["ws_remote_url"] == "wss://my-pc.tailnet.ts.net"
+
+    # 2. Without Tailscale Serve -> direct Tailscale IPv4 on companion port
+    def _fake_run_direct(cmd, **_kwargs):
+        if cmd[:2] == ["tailscale", "status"]:
+            return _FakeProc(
+                json.dumps(
+                    {
+                        "Self": {
+                            "Online": True,
+                            "DNSName": "my-pc.tailnet.ts.net.",
+                            "TailscaleIPs": ["100.64.0.12"],
+                        }
+                    }
+                )
+            )
+        return _FakeProc("{}", 0)
+
+    monkeypatch.setattr(tunnel.subprocess, "run", _fake_run_direct)
+    direct_status = tunnel.get_remote_status(8765, "https")
+    assert direct_status["remote_available"] is True
+    assert direct_status["tunnel_mode"] == "tailscale"
+    assert direct_status["serve_active"] is False
+    assert direct_status["remote_url"] == "https://100.64.0.12:8765"
+    assert direct_status["ws_remote_url"] == "wss://100.64.0.12:8765"

@@ -1,6 +1,6 @@
 param(
-    [ValidateSet("cloudflare", "tailscale")]
-    [string]$Provider = "cloudflare",
+    [ValidateSet("tailscale")]
+    [string]$Provider = "tailscale",
     [int]$Port = 8765,
     [switch]$UseHttpOrigin
 )
@@ -9,20 +9,38 @@ $ErrorActionPreference = "Stop"
 $OriginScheme = if ($UseHttpOrigin) { "http" } else { "https" }
 $LocalUrl = "${OriginScheme}://127.0.0.1:${Port}"
 
-if ($Provider -eq "cloudflare") {
-    $Cloudflared = Get-Command cloudflared -ErrorAction SilentlyContinue
-    if (-not $Cloudflared) {
-        throw "cloudflared not found on PATH. Install via: winget install Cloudflare.cloudflared"
+if ($Provider -eq "tailscale") {
+    $TailscaleCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+    $TailscaleExe = if ($TailscaleCmd) {
+        $TailscaleCmd.Source
+    } else {
+        @("$env:ProgramFiles\Tailscale\tailscale.exe", "${env:ProgramFiles(x86)}\Tailscale\tailscale.exe") |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
     }
-    Write-Host "Starting Cloudflare Quick Tunnel to $LocalUrl (zero public inbound ports)..."
-    Write-Host "Set `$env:AG_REMOTE_PUBLIC_URL to the printed https://*.trycloudflare.com URL if you want /pair QR codes to advertise it."
-    & $Cloudflared.Source tunnel --url $LocalUrl --no-tls-verify
-} elseif ($Provider -eq "tailscale") {
-    $Tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
-    if (-not $Tailscale) {
-        throw "tailscale CLI not found on PATH. Install Tailscale from https://tailscale.com/download/windows"
+    if (-not $TailscaleExe) {
+        throw "tailscale CLI not found. Install Tailscale via 'winget install Tailscale.Tailscale' or from https://tailscale.com/download/windows"
     }
-    Write-Host "Configuring Tailscale Serve (private tailnet HTTPS) -> $LocalUrl..."
-    & $Tailscale.Source serve --bg https+insecure://127.0.0.1:$Port
-    & $Tailscale.Source serve status
+
+    $StatusJson = & $TailscaleExe status --json | ConvertFrom-Json
+    if (-not $StatusJson.Self.Online) {
+        throw "Tailscale is installed but not signed in / online. Open Tailscale in the system tray and sign in first."
+    }
+
+    $DnsName = ($StatusJson.Self.DNSName -as [string]).TrimEnd(".")
+    $TsIp = ($StatusJson.Self.TailscaleIPs | Where-Object { $_ -match "^\d+\." } | Select-Object -First 1)
+
+    Write-Host "Configuring Tailscale Serve (trusted tailnet HTTPS on port 443, bypasses firewall) -> $LocalUrl..."
+    & $TailscaleExe serve --bg https+insecure://127.0.0.1:$Port
+    if ($LASTEXITCODE -eq 0 -and $DnsName) {
+        & $TailscaleExe serve status
+        Write-Host ""
+        Write-Host "Open on your phone (with Tailscale VPN connected):" -ForegroundColor Green
+        Write-Host "  https://$DnsName" -ForegroundColor White
+    } else {
+        Write-Warning "Tailscale Serve requires MagicDNS + HTTPS Certificates enabled at https://login.tailscale.com/admin/dns"
+        if ($TsIp) {
+            Write-Host "Fallback direct URL (if Windows Firewall allows port $Port on Tailscale): ${OriginScheme}://${TsIp}:$Port" -ForegroundColor Yellow
+        }
+    }
 }

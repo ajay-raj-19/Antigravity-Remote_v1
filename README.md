@@ -87,20 +87,26 @@ This launches Antigravity IDE with CDP port `9222`, starts the companion server 
 
 Never expose port `8765` directly to the public internet or forward router ports. Use an encrypted outbound tunnel instead:
 
-### Cloudflare Tunnel (Zero extra apps on phone)
-1. Install `cloudflared`: `winget install Cloudflare.cloudflared`
-2. While Antigravity Remote is running, start the tunnel in PowerShell:
-   ```powershell
-   .\companion\scripts\start_tunnel.ps1 -Provider cloudflare
-   ```
-3. Copy the generated `https://*.trycloudflare.com` URL and paste it into **Pairing & Settings → Off-LAN / Remote Tunnel** on your phone (or pair fresh over that URL using the 6-character short code from `https://localhost:8765/pair`).
+### Tailscale (Recommended — Static URL & No Cert Warnings)
+Once configured, Tailscale gives your PC a **permanent private `https://` address** (`https://<your-pc>.tailxxxx.ts.net`) backed by Tailscale's own trusted HTTPS certificate — no changing URLs and no Windows Firewall issues.
 
-### Tailscale (Private Mesh VPN — Static URL)
-1. Install Tailscale on both your Windows PC and Android phone and sign in to the same Tailnet.
-2. Run:
+1. **Install & sign in on both devices** (using the same Tailscale account):
+   - Windows PC:
+     ```powershell
+     winget install Tailscale.Tailscale
+     ```
+     Open **Tailscale** from the Start Menu/system tray and sign in.
+   - Android Phone: Install **Tailscale** from Google Play, sign in, and toggle the VPN **ON**.
+2. In the [Tailscale DNS Admin Console](https://login.tailscale.com/admin/dns), ensure **MagicDNS** and **HTTPS Certificates** are enabled (one-time setup).
+3. On your Windows PC, run once from the project folder:
    ```powershell
    .\companion\scripts\start_tunnel.ps1 -Provider tailscale
    ```
+   *(On the first run, if Tailscale asks you to enable Serve on your tailnet, open the printed `https://login.tailscale.com/f/serve?...` link and click **Enable**.)*
+   This registers a persistent background proxy (`tailscale serve --bg`) forwarding `https://<your-pc>.tailxxxx.ts.net` directly to your companion (`127.0.0.1:8765`) — no extra terminal needs to stay open.
+4. On your phone:
+   - **Already paired on Wi‑Fi?** Open **Pairing & Settings → Off-LAN / Remote Tunnel** and tap **Use Remote URL** (auto-detected as `https://<your-pc>.tailxxxx.ts.net`).
+   - **Pairing over 5G directly?** Open `https://<your-pc>.tailxxxx.ts.net` in Chrome on your phone and pair with the 6-character code from `https://localhost:8765/pair`.
 
 ---
 
@@ -137,7 +143,7 @@ This outputs `release\AntigravityRemote-win64.zip`.
 
 ## Troubleshooting
 
-- **Phone cannot reach `https://<LAN-IP>:8765`:** Allow TCP port `8765` through Windows Defender Firewall on **Private** networks (or re-run `.\setup.ps1` in an Administrator PowerShell).
+- **Phone cannot reach `https://<LAN-IP>:8765` on Wi‑Fi:** Set your Wi‑Fi network profile to **Private** in Windows **Settings → Network & internet → Wi‑Fi** (Windows marks new Wi‑Fi networks as `Public` by default, which blocks port `8765`), or allow TCP port `8765` in Windows Defender Firewall.
 - **Phone says "CDP port 9222 not detected" (read-only mode):** Close **all** Antigravity IDE windows completely, then launch via the **Antigravity Remote IDE** shortcut (or `.\start.ps1`) so `--remote-debugging-port=9222` takes effect.
 - **Script execution disabled in PowerShell:** Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 - **Companion logs when started from the shortcut:** Check `companion\data\companion-launcher.out.log` and `companion\data\companion-launcher.err.log`.

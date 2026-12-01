@@ -93,8 +93,8 @@ if (-not (Test-PortListening $Port)) {
         "-m", "uvicorn", "app.main:app",
         "--host", "0.0.0.0",
         "--port", "$Port",
-        "--ssl-certfile", $CertFile,
-        "--ssl-keyfile", $KeyFile
+        "--ssl-certfile", "certs\cert.pem",
+        "--ssl-keyfile", "certs\key.pem"
     )
 
     $StartedCompanion = Start-Process `

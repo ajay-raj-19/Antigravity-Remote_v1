@@ -350,7 +350,7 @@ export default function SettingsPage() {
                 type="url"
                 value={endpointDraft}
                 onChange={(e) => setEndpointDraft(e.target.value)}
-                placeholder="https://your-tunnel.trycloudflare.com"
+                placeholder="https://your-pc.tailnet.ts.net"
               />
             </label>
             <div className="btn-row">

@@ -14,6 +14,7 @@ from cryptography.x509.oid import NameOID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.discovery import get_lan_ipv4_addresses  # noqa: E402
+from app.tunnel import _detect_tailscale  # noqa: E402
 
 
 def main() -> None:
@@ -42,8 +43,26 @@ def main() -> None:
         x509.DNSName("localhost"),
         x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
     ]
+    seen_ips = {"127.0.0.1"}
     for ip in lan_ips:
-        san_entries.append(x509.IPAddress(ipaddress.ip_address(ip)))
+        if ip not in seen_ips:
+            seen_ips.add(ip)
+            san_entries.append(x509.IPAddress(ipaddress.ip_address(ip)))
+
+    ts = _detect_tailscale()
+    ts_sans: list[str] = []
+    if ts:
+        if ts.get("dns_name"):
+            san_entries.append(x509.DNSName(str(ts["dns_name"])))
+            ts_sans.append(str(ts["dns_name"]))
+        for ip in ts.get("ips") or []:
+            if ip not in seen_ips:
+                try:
+                    san_entries.append(x509.IPAddress(ipaddress.ip_address(ip)))
+                    seen_ips.add(ip)
+                    ts_sans.append(ip)
+                except ValueError:
+                    pass
 
     srv_cert = (
         x509.CertificateBuilder()

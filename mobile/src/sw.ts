@@ -2,8 +2,16 @@
 
 declare const self: ServiceWorkerGlobalScope;
 
-const SHELL_CACHE = 'ag-remote-shell-v1';
-const SHELL_URLS = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
+const SHELL_CACHE = 'ag-remote-shell-v2';
+const SHELL_URLS = [
+  '/',
+  '/index.html',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/manifest.webmanifest',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -76,8 +84,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: '/icon.svg',
-      badge: '/icon.svg',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
       tag,
       requireInteraction: true,
       data: {

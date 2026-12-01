@@ -319,9 +319,14 @@ def create_app(
             raise HTTPException(status_code=401, detail="Unauthorized or revoked device.")
         return device
 
+    def _prefer_remote_url(remote: dict[str, Any]) -> bool:
+        return bool(remote.get("remote_url")) and (
+            bool(os.environ.get("AG_REMOTE_PUBLIC_URL")) or bool(remote.get("serve_active"))
+        )
+
     def _companion_ws_url() -> str:
         remote = get_remote_status(port, scheme)
-        if os.environ.get("AG_REMOTE_PUBLIC_URL") and remote.get("ws_remote_url"):
+        if _prefer_remote_url(remote) and remote.get("ws_remote_url"):
             return str(remote["ws_remote_url"])
         ws_scheme = "wss" if scheme == "https" else "ws"
         lan_ip = get_lan_ipv4_addresses()[0]
@@ -340,11 +345,7 @@ def create_app(
         )
         lan_endpoint = f"{scheme}://{get_lan_ipv4_addresses()[0]}:{port}"
         remote = get_remote_status(port, scheme)
-        preferred_endpoint = (
-            str(remote["remote_url"])
-            if os.environ.get("AG_REMOTE_PUBLIC_URL") and remote.get("remote_url")
-            else lan_endpoint
-        )
+        preferred_endpoint = str(remote["remote_url"]) if _prefer_remote_url(remote) else lan_endpoint
         qr_payload = {
             "v": 1,
             "endpoint": preferred_endpoint,
@@ -382,7 +383,7 @@ def create_app(
             "ws_scheme": "wss" if scheme == "https" else "ws",
             "port": port,
             "lan_ips": ips,
-            "recommended_url": remote.get("remote_url") if os.environ.get("AG_REMOTE_PUBLIC_URL") and remote.get("remote_url") else lan_url,
+            "recommended_url": remote.get("remote_url") if _prefer_remote_url(remote) else lan_url,
             "lan_url": lan_url,
             **remote,
         }
