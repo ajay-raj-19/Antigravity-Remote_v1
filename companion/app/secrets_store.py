@@ -19,35 +19,35 @@ def is_dpapi_available() -> bool:
 
 
 def protect_secret(plaintext: str) -> dict[str, str]:
-    """Protect a UTF-8 secret with Windows DPAPI when available."""
+    """Protect a UTF-8 secret with Windows DPAPI; fail closed unless plaintext is explicitly opted in."""
     raw = plaintext.encode("utf-8")
     if is_dpapi_available():
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        in_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+        in_blob = _DATA_BLOB(len(raw), in_buf)
+        out_blob = _DATA_BLOB()
+        if not crypt32.CryptProtectData(
+            ctypes.byref(in_blob),
+            "AntigravityRemoteSecret",
+            None,
+            None,
+            None,
+            0x01,  # CRYPTPROTECT_UI_FORBIDDEN
+            ctypes.byref(out_blob),
+        ):
+            raise RuntimeError("Windows DPAPI CryptProtectData failed.")
         try:
-            crypt32 = ctypes.windll.crypt32
-            kernel32 = ctypes.windll.kernel32
-            in_buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
-            in_blob = _DATA_BLOB(len(raw), in_buf)
-            out_blob = _DATA_BLOB()
-            if crypt32.CryptProtectData(
-                ctypes.byref(in_blob),
-                "AntigravityRemoteSecret",
-                None,
-                None,
-                None,
-                0x01,  # CRYPTPROTECT_UI_FORBIDDEN
-                ctypes.byref(out_blob),
-            ):
-                try:
-                    encrypted = bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
-                finally:
-                    kernel32.LocalFree(out_blob.pbData)
-                return {
-                    "encoding": "dpapi",
-                    "value": base64.b64encode(encrypted).decode("ascii"),
-                }
-        except Exception:
-            pass
-    return {"encoding": "plain", "value": plaintext}
+            encrypted = bytes(ctypes.string_at(out_blob.pbData, out_blob.cbData))
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+        return {
+            "encoding": "dpapi",
+            "value": base64.b64encode(encrypted).decode("ascii"),
+        }
+    if os.environ.get("AG_REMOTE_ALLOW_PLAINTEXT_SECRETS") == "1":
+        return {"encoding": "plain", "value": plaintext}
+    raise RuntimeError("Secure secret storage unavailable; refusing plaintext fallback.")
 
 
 def unprotect_secret(blob: dict[str, str] | str) -> str:

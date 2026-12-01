@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 from typing import Any
 
@@ -122,9 +123,21 @@ def test_phase7_web_push_subscribe_dispatch_and_gone_prune(tmp_path: Path, monke
         assert vk.status_code == 200
         assert vk.json()["public_key"] == push_mgr.public_key_b64
 
-        # 2. Subscribe device
+        # 2. Subscribe device (allowlisted public push host, SSRF hosts blocked)
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("142.250.190.14", 443))],
+        )
+        bad_sub = client.post(
+            "/api/push/subscribe",
+            json={"subscription": {"endpoint": "http://127.0.0.1:9222/json", "keys": {"p256dh": ua_pub_b64, "auth": auth_b64}}},
+            headers=headers,
+        )
+        assert bad_sub.status_code == 400
+
         sub = {
-            "endpoint": "https://push.example.test/send/abc",
+            "endpoint": "https://fcm.googleapis.com/fcm/send/abc",
             "keys": {"p256dh": ua_pub_b64, "auth": auth_b64},
         }
         sub_res = client.post("/api/push/subscribe", json={"subscription": sub}, headers=headers)

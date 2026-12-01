@@ -681,13 +681,21 @@ export function CompanionProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       { id: clientMsgId, role: 'user', content: cleaned, pending: true },
     ]);
-    await clientRef.current!.sendSigned('prompt_submit', {
-      client_msg_id: clientMsgId,
-      session_id: sessionId,
-      text: cleaned,
-    });
-    const refreshed = await loadDeviceAuth();
-    if (refreshed) setAuth(refreshed);
+    try {
+      await clientRef.current!.sendSigned('prompt_submit', {
+        client_msg_id: clientMsgId,
+        session_id: sessionId,
+        text: cleaned,
+      });
+      const refreshed = await loadDeviceAuth();
+      if (refreshed) setAuth(refreshed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || 'Send failed');
+      setActiveMessages((prev) =>
+        prev.map((m) => (m.id === clientMsgId ? { ...m, pending: false, error: msg } : m))
+      );
+      throw err;
+    }
   };
 
   const respondToApproval = async (

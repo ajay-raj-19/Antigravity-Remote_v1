@@ -120,7 +120,8 @@ def test_phase3_sessions_and_prompt_submit(tmp_path: Path) -> None:
         assert msgs[1]["role"] == "agent"
 
         # Signed prompt_submit over WebSocket reaches adapter & returns prompt_ack
-        with client.websocket_connect(f"/ws?device_id={dev_id}&token={token}") as ws:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": dev_id, "token": token})
             _hello = ws.receive_json()
             ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             payload = {

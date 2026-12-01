@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import io
 import json
 import qrcode
@@ -21,18 +22,25 @@ def render_pairing_html(
     devices: list[dict],
 ) -> str:
     svg = render_qr_svg(qr_payload)
-    endpoint = qr_payload["endpoint"]
+    safe_endpoint = html.escape(str(qr_payload["endpoint"]), quote=True)
+    safe_short_code = html.escape(str(short_code), quote=True)
+    safe_expires = html.escape(str(expires_at), quote=True)
     rows_html = ""
     for d in devices:
-        status = f"Revoked ({d['revoked_at']})" if d.get("revoked_at") else "Active"
+        safe_name = html.escape(str(d["name"]), quote=True)
+        safe_id = html.escape(str(d["device_id"]), quote=True)
+        safe_status = html.escape(
+            f"Revoked ({d['revoked_at']})" if d.get("revoked_at") else "Active",
+            quote=True,
+        )
         btn = (
             ""
             if d.get("revoked_at")
-            else f'<button onclick="revokeDevice(\'{d["device_id"]}\')">Revoke</button>'
+            else f'<button class="revoke-btn" data-device-id="{safe_id}">Revoke</button>'
         )
         rows_html += (
-            f"<tr><td>{d['name']}</td><td><code>{d['device_id']}</code></td>"
-            f"<td>{d['last_client_seq']}</td><td>{status}</td><td>{btn}</td></tr>"
+            f"<tr><td>{safe_name}</td><td><code>{safe_id}</code></td>"
+            f"<td>{int(d['last_client_seq'])}</td><td>{safe_status}</td><td>{btn}</td></tr>"
         )
     if not rows_html:
         rows_html = '<tr><td colspan="5">No devices paired yet.</td></tr>'
@@ -57,11 +65,11 @@ def render_pairing_html(
 <body>
   <div class="card">
     <h1>Antigravity Remote — Device Pairing</h1>
-    <p>Open the PWA on your Android phone (<code>{endpoint}</code>) → <strong>Settings → Pair Device</strong> and scan this QR code or enter the short code:</p>
+    <p>Open the PWA on your Android phone (<code>{safe_endpoint}</code>) → <strong>Settings → Pair Device</strong> and scan this QR code or enter the short code:</p>
     <div class="qr-box">{svg}</div>
-    <p>Short Code (expires {expires_at}):</p>
-    <div class="code-big">{short_code}</div>
-    <p><button class="refresh-btn" onclick="location.reload()">Generate Fresh Code</button></p>
+    <p>Short Code (expires {safe_expires}):</p>
+    <div class="code-big">{safe_short_code}</div>
+    <p><button class="refresh-btn" id="refresh-code-btn">Generate Fresh Code</button></p>
   </div>
   <div class="card">
     <h2>Paired Devices</h2>
@@ -71,10 +79,15 @@ def render_pairing_html(
     </table>
   </div>
   <script>
-    async function revokeDevice(id) {{
-      await fetch('/api/devices/' + encodeURIComponent(id) + '/revoke', {{ method: 'POST' }});
-      location.reload();
-    }}
+    document.getElementById('refresh-code-btn')?.addEventListener('click', () => location.reload());
+    document.querySelectorAll('.revoke-btn').forEach((btn) => {{
+      btn.addEventListener('click', async () => {{
+        const id = btn.getAttribute('data-device-id');
+        if (!id) return;
+        await fetch('/api/devices/' + encodeURIComponent(id) + '/revoke', {{ method: 'POST' }});
+        location.reload();
+      }});
+    }});
   </script>
 </body>
 </html>"""

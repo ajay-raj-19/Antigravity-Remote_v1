@@ -127,7 +127,8 @@ def test_phase5_approval_roundtrip_and_stale_handling(tmp_path: Path) -> None:
         assert "npm test -- --runInBand" in apr["context"]["full_text"]
 
         # 2. Connect WS and approve it
-        with client.websocket_connect(f"/ws?device_id={dev_id}&token={token}") as ws:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": dev_id, "token": token})
             _hello = ws.receive_json()
 
             ws.send_json(
@@ -189,7 +190,8 @@ def test_phase5_resolved_elsewhere_expired_and_replay(tmp_path: Path) -> None:
         assert after_laptop["status"] == "resolved_elsewhere"
 
         # Reconnect with since_seq=0? No, since_seq=1 replays event #2 (resolved_elsewhere)
-        with client.websocket_connect(f"/ws?device_id={dev_id}&token={token}&since_seq=1") as ws:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": dev_id, "token": token, "since_seq": 1})
             _hello = ws.receive_json()
             replayed = ws.receive_json()
             assert replayed["type"] == "approval_request"
@@ -205,7 +207,8 @@ def test_phase5_resolved_elsewhere_expired_and_replay(tmp_path: Path) -> None:
             context={"full_text": "echo old"},
             expires_at=past_iso(1),
         )
-        with client.websocket_connect(f"/ws?device_id={dev_id}&token={token}") as ws:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": dev_id, "token": token})
             _hello = ws.receive_json()
             ws.send_json(
                 _sign_envelope(

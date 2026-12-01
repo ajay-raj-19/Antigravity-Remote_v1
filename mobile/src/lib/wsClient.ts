@@ -28,6 +28,7 @@ export class CompanionWsClient {
   private manuallyStopped = false;
   private lastServerSeq = 0;
   private listeners = new Set<Listener>();
+  private sendQueue: Promise<unknown> = Promise.resolve();
 
   subscribe(fn: Listener): () => void {
     this.listeners.add(fn);
@@ -55,7 +56,9 @@ export class CompanionWsClient {
       this.reconnectTimer = null;
     }
     if (this.ws) {
-      this.ws.close(1000, 'Client disconnected');
+      const prev = this.ws;
+      prev.onopen = prev.onmessage = prev.onerror = prev.onclose = null;
+      prev.close(1000, 'Client disconnected');
       this.ws = null;
     }
     this.emit(this.auth ? 'reconnecting' : 'unpaired');
@@ -67,15 +70,10 @@ export class CompanionWsClient {
     this.emit('unpaired');
   }
 
-  private toWsUrl(httpUrl: string, deviceId: string, token: string): string {
+  private toWsUrl(httpUrl: string): string {
     const trimmed = httpUrl.replace(/\/+$/, '');
     const wsBase = trimmed.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
-    const params = new URLSearchParams({
-      device_id: deviceId,
-      token,
-      since_seq: String(this.lastServerSeq),
-    });
-    return `${wsBase}/ws?${params.toString()}`;
+    return `${wsBase}/ws`;
   }
 
   private startHeartbeat() {
@@ -101,22 +99,35 @@ export class CompanionWsClient {
   private openSocket() {
     if (!this.auth || this.manuallyStopped) return;
     if (this.ws) {
-      this.ws.close();
+      const prev = this.ws;
+      prev.onopen = prev.onmessage = prev.onerror = prev.onclose = null;
+      prev.close();
       this.ws = null;
     }
 
+    const currentAuth = this.auth;
     this.emit(this.retryAttempt === 0 ? 'connecting' : 'reconnecting');
-    const url = this.toWsUrl(this.auth.companionUrl, this.auth.deviceId, this.auth.deviceToken);
+    const url = this.toWsUrl(currentAuth.companionUrl);
     const ws = new WebSocket(url);
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
+      ws.send(
+        JSON.stringify({
+          type: 'auth',
+          device_id: currentAuth.deviceId,
+          token: currentAuth.deviceToken,
+          since_seq: this.lastServerSeq,
+        })
+      );
       this.retryAttempt = 0;
       this.startHeartbeat();
       this.emit('connected');
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       try {
         const parsed = JSON.parse(String(ev.data)) as CompanionEvent;
         if (parsed.type === 'pong') return;
@@ -130,6 +141,7 @@ export class CompanionWsClient {
     };
 
     ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
       this.stopHeartbeat();
       this.ws = null;
       if (this.manuallyStopped) return;
@@ -156,23 +168,29 @@ export class CompanionWsClient {
     }, baseMs + jitterMs);
   }
 
-  async sendSigned(type: string, payload: Record<string, unknown>): Promise<number> {
-    if (!this.auth || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new Error('WebSocket is not connected.');
-    }
-    const nextSeq = this.auth.lastSeq + 1;
-    const timestamp = new Date().toISOString();
-    const envelope = {
-      type,
-      seq: nextSeq,
-      timestamp,
-      device_id: this.auth.deviceId,
-      payload,
-    };
-    const sig = await signOutboundEnvelope(this.auth.privateKey, envelope);
-    this.auth = { ...this.auth, lastSeq: nextSeq };
-    await saveDeviceAuth(this.auth);
-    this.ws.send(JSON.stringify({ ...envelope, sig }));
-    return nextSeq;
+  sendSigned(type: string, payload: Record<string, unknown>): Promise<number> {
+    const task = this.sendQueue.then(async () => {
+      if (!this.auth || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        throw new Error('WebSocket is not connected.');
+      }
+      const nextSeq = this.auth.lastSeq + 1;
+      const timestamp = new Date().toISOString();
+      const envelope = {
+        type,
+        seq: nextSeq,
+        timestamp,
+        device_id: this.auth.deviceId,
+        payload,
+      };
+      // Reserve sequence synchronously before async signing/IDB persistence
+      const updatedAuth = { ...this.auth, lastSeq: nextSeq };
+      this.auth = updatedAuth;
+      const sig = await signOutboundEnvelope(updatedAuth.privateKey, envelope);
+      await saveDeviceAuth(updatedAuth);
+      this.ws.send(JSON.stringify({ ...envelope, sig }));
+      return nextSeq;
+    });
+    this.sendQueue = task.catch(() => undefined);
+    return task;
   }
 }

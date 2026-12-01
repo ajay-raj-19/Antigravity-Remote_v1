@@ -146,7 +146,8 @@ def test_phase4_live_state_cancel_and_replay(tmp_path: Path, monkeypatch) -> Non
             },
             session_id="sess-stream",
         )
-        with client.websocket_connect(f"/ws?device_id={dev_id}&token={dev_tok}&since_seq={base_seq}") as ws:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": dev_id, "token": dev_tok, "since_seq": base_seq})
             welcome = ws.receive_json()
             assert welcome["type"] == "connection_status"
             replayed = ws.receive_json()

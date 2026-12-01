@@ -21,7 +21,7 @@ from .db import CompanionDB
 from .discovery import MdnsAdvertiser, get_lan_ipv4_addresses
 from .integration import AntigravityAdapter, AntigravityIdeAdapter
 from .pairing_page import render_pairing_html
-from .push import VapidPushManager
+from .push import VapidPushManager, validate_push_endpoint
 from .security import (
     MAX_PAIRING_FAILURES,
     PAIRING_LOCKOUT_MINUTES,
@@ -63,6 +63,7 @@ def create_app(
     vapid_path = (db.db_path.parent / "vapid_keys.json") if db_path else None
     push_mgr = push_manager or VapidPushManager(key_path=vapid_path)
     action_limiter = SlidingWindowRateLimiter(max_requests=rate_limit_max, window_seconds=60.0)
+    approval_locks: dict[str, asyncio.Lock] = {}
     seq_counter = itertools.count(1)
     active_connections: dict[str, set[WebSocket]] = {}
 
@@ -268,12 +269,20 @@ def create_app(
     app.state.adapter = active_adapter
     app.state.active_connections = active_connections
 
+    allowed_origins = [
+        o.strip()
+        for o in os.environ.get(
+            "AG_REMOTE_ALLOWED_ORIGINS",
+            f"https://localhost:{port},http://localhost:{port},http://localhost:5173,http://127.0.0.1:5173",
+        ).split(",")
+        if o.strip()
+    ]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Device-Id", "X-Device-Token"],
     )
 
     @app.middleware("http")
@@ -285,6 +294,12 @@ def create_app(
         response.headers["Permissions-Policy"] = "geolocation=(), microphone=()"
         if request.url.path.startswith("/api/") or request.url.path == "/pair":
             response.headers["Cache-Control"] = "no-store"
+        if request.url.path == "/pair":
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'"
+            )
         if scheme == "https":
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
@@ -294,9 +309,22 @@ def create_app(
             db.add_audit("rate_limit", "blocked", device_id=device_id)
             raise HTTPException(status_code=429, detail="Rate limit exceeded. Slow down and retry.")
 
+    _PROXY_HEADERS = (
+        "x-forwarded-for",
+        "forwarded",
+        "x-real-ip",
+        "cf-connecting-ip",
+        "tailscale-user-login",
+    )
+
     def _is_localhost(request: Request) -> bool:
+        if any(h in request.headers for h in _PROXY_HEADERS):
+            return False
         host = request.client.host if request.client else ""
-        return host in {"127.0.0.1", "::1", "localhost", "testclient"}
+        allowed = {"127.0.0.1", "::1"}
+        if os.environ.get("AG_REMOTE_TESTING") == "1" or "PYTEST_CURRENT_TEST" in os.environ:
+            allowed.add("testclient")
+        return host in allowed
 
     def _require_localhost(request: Request) -> None:
         if not _is_localhost(request):
@@ -462,6 +490,10 @@ def create_app(
         sub = payload.get("subscription") if isinstance(payload.get("subscription"), dict) else payload
         if not isinstance(sub, dict) or not sub.get("endpoint"):
             raise HTTPException(status_code=400, detail="Invalid push subscription.")
+        try:
+            validate_push_endpoint(str(sub["endpoint"]))
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err))
         ok = db.save_push_subscription(device["device_id"], sub)
         if not ok:
             raise HTTPException(status_code=404, detail="Device not found or revoked.")
@@ -631,12 +663,23 @@ def create_app(
         return {"revoked": True, "device_id": device_id}
 
     @app.websocket("/ws")
-    async def websocket_endpoint(
-        websocket: WebSocket,
-        device_id: str = Query(default=""),
-        token: str = Query(default=""),
-        since_seq: int = Query(default=0),
-    ) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        try:
+            auth_frame = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        except Exception:
+            await websocket.close(code=4003, reason="Authentication timeout")
+            return
+
+        if not isinstance(auth_frame, dict) or auth_frame.get("type") != "auth":
+            await websocket.close(code=4003, reason="Authentication required")
+            return
+
+        device_id = str(auth_frame.get("device_id", ""))
+        token = str(auth_frame.get("token", ""))
+        raw_since = auth_frame.get("since_seq", 0)
+        since_seq = raw_since if isinstance(raw_since, int) and not isinstance(raw_since, bool) and raw_since >= 0 else 0
+
         device = db.get_device(device_id) if device_id else None
         if (
             not device
@@ -648,7 +691,6 @@ def create_app(
             await websocket.close(code=4003, reason="Unauthorized or revoked device")
             return
 
-        await websocket.accept()
         db.touch_device(device_id)
         active_connections.setdefault(device_id, set()).add(websocket)
         db.add_audit("ws_connect", "accepted", device_id=device_id)
@@ -708,6 +750,7 @@ def create_app(
 
                 if (
                     not isinstance(msg_type, str)
+                    or isinstance(seq, bool)
                     or not isinstance(seq, int)
                     or seq < 1
                     or not isinstance(timestamp, str)
@@ -829,9 +872,7 @@ def create_app(
                 if msg_type == "approval_response":
                     approval_id = str(payload.get("approval_id", ""))
                     decision = str(payload.get("decision", ""))
-                    apr = db.get_approval(approval_id)
-
-                    if not apr:
+                    if decision not in {"approve", "reject"}:
                         await websocket.send_json(
                             {
                                 "type": "approval_request",
@@ -840,28 +881,75 @@ def create_app(
                                 "device_id": "companion",
                                 "payload": {
                                     "approval_id": approval_id,
-                                    "status": "not_found",
+                                    "status": "invalid",
                                     "stale_decision": True,
-                                    "reason": "Approval request not found.",
+                                    "reason": "Decision must be approve or reject.",
                                 },
                             }
                         )
                         continue
 
-                    if apr["status"] != "pending":
-                        db.add_audit(
-                            "approval_response",
-                            "stale_ignored",
-                            device_id=device_id,
-                            details={"approval_id": approval_id, "current_status": apr["status"]},
-                        )
-                        await websocket.send_json(
-                            {
-                                "type": "approval_request",
-                                "seq": next(seq_counter),
-                                "timestamp": utc_now_iso(),
-                                "device_id": "companion",
-                                "payload": {
+                    lock = approval_locks.setdefault(approval_id, asyncio.Lock())
+                    async with lock:
+                        apr = db.get_approval(approval_id)
+
+                        if not apr:
+                            await websocket.send_json(
+                                {
+                                    "type": "approval_request",
+                                    "seq": next(seq_counter),
+                                    "timestamp": utc_now_iso(),
+                                    "device_id": "companion",
+                                    "payload": {
+                                        "approval_id": approval_id,
+                                        "status": "not_found",
+                                        "stale_decision": True,
+                                        "reason": "Approval request not found.",
+                                    },
+                                }
+                            )
+                            continue
+
+                        if apr["status"] != "pending":
+                            db.add_audit(
+                                "approval_response",
+                                "stale_ignored",
+                                device_id=device_id,
+                                details={"approval_id": approval_id, "current_status": apr["status"]},
+                            )
+                            await websocket.send_json(
+                                {
+                                    "type": "approval_request",
+                                    "seq": next(seq_counter),
+                                    "timestamp": utc_now_iso(),
+                                    "device_id": "companion",
+                                    "payload": {
+                                        "approval_id": apr["approval_id"],
+                                        "session_id": apr["session_id"],
+                                        "action_type": apr["action_type"],
+                                        "title": apr["title"],
+                                        "context": apr["context"],
+                                        "expires_at": apr["expires_at"],
+                                        "created_at": apr["created_at"],
+                                        "status": apr["status"],
+                                        "stale_decision": True,
+                                        "reason": f"Already {apr['status'].replace('_', ' ')}; stale decision was not applied.",
+                                    },
+                                }
+                            )
+                            continue
+
+                        if is_expired(apr["expires_at"]):
+                            db.resolve_approval_status(approval_id, "expired")
+                            db.add_audit(
+                                "approval_response",
+                                "expired_ignored",
+                                device_id=device_id,
+                                details={"approval_id": approval_id},
+                            )
+                            await _emit_event(
+                                "approval_request",
+                                {
                                     "approval_id": apr["approval_id"],
                                     "session_id": apr["session_id"],
                                     "action_type": apr["action_type"],
@@ -869,21 +957,37 @@ def create_app(
                                     "context": apr["context"],
                                     "expires_at": apr["expires_at"],
                                     "created_at": apr["created_at"],
-                                    "status": apr["status"],
+                                    "status": "expired",
                                     "stale_decision": True,
-                                    "reason": f"Already {apr['status'].replace('_', ' ')}; stale decision was not applied.",
+                                    "reason": "Approval request expired before decision arrived.",
                                 },
-                            }
-                        )
-                        continue
+                                session_id=apr["session_id"],
+                            )
+                            continue
 
-                    if is_expired(apr["expires_at"]):
-                        db.resolve_approval_status(approval_id, "expired")
+                        res = await active_adapter.resolve_approval(
+                            apr["session_id"],
+                            approval_id,
+                            decision,
+                            fingerprint=apr["fingerprint"],
+                        )
+                        final_status = str(res.get("status") or ("approved" if decision == "approve" else "rejected"))
+                        if final_status in {"approved", "rejected", "resolved_elsewhere", "expired"}:
+                            db.resolve_approval_status(
+                                approval_id,
+                                final_status,
+                                resolved_by_device_id=device_id if res.get("applied") else None,
+                            )
                         db.add_audit(
                             "approval_response",
-                            "expired_ignored",
+                            final_status,
                             device_id=device_id,
-                            details={"approval_id": approval_id},
+                            details={
+                                "approval_id": approval_id,
+                                "decision": decision,
+                                "applied": res.get("applied"),
+                                "reason": res.get("reason"),
+                            },
                         )
                         await _emit_event(
                             "approval_request",
@@ -895,55 +999,13 @@ def create_app(
                                 "context": apr["context"],
                                 "expires_at": apr["expires_at"],
                                 "created_at": apr["created_at"],
-                                "status": "expired",
-                                "stale_decision": True,
-                                "reason": "Approval request expired before decision arrived.",
+                                "status": final_status,
+                                "applied": bool(res.get("applied")),
+                                "stale_decision": final_status in {"resolved_elsewhere", "expired"},
+                                "reason": res.get("reason") or res.get("button_clicked") or "",
                             },
                             session_id=apr["session_id"],
                         )
-                        continue
-
-                    res = await active_adapter.resolve_approval(
-                        apr["session_id"],
-                        approval_id,
-                        decision,
-                        fingerprint=apr["fingerprint"],
-                    )
-                    final_status = str(res.get("status") or ("approved" if decision == "approve" else "rejected"))
-                    if final_status in {"approved", "rejected", "resolved_elsewhere", "expired"}:
-                        db.resolve_approval_status(
-                            approval_id,
-                            final_status,
-                            resolved_by_device_id=device_id if res.get("applied") else None,
-                        )
-                    db.add_audit(
-                        "approval_response",
-                        final_status,
-                        device_id=device_id,
-                        details={
-                            "approval_id": approval_id,
-                            "decision": decision,
-                            "applied": res.get("applied"),
-                            "reason": res.get("reason"),
-                        },
-                    )
-                    await _emit_event(
-                        "approval_request",
-                        {
-                            "approval_id": apr["approval_id"],
-                            "session_id": apr["session_id"],
-                            "action_type": apr["action_type"],
-                            "title": apr["title"],
-                            "context": apr["context"],
-                            "expires_at": apr["expires_at"],
-                            "created_at": apr["created_at"],
-                            "status": final_status,
-                            "applied": bool(res.get("applied")),
-                            "stale_decision": final_status in {"resolved_elsewhere", "expired"},
-                            "reason": res.get("reason") or res.get("button_clicked") or "",
-                        },
-                        session_id=apr["session_id"],
-                    )
                     continue
 
                 await websocket.send_json(
@@ -972,16 +1034,17 @@ def create_app(
     # Serve built mobile PWA when present
     mobile_dist = Path(__file__).resolve().parent.parent.parent / "mobile" / "dist"
     if mobile_dist.is_dir():
-        assets_dir = mobile_dist / "assets"
+        dist_root = mobile_dist.resolve()
+        assets_dir = dist_root / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def spa_fallback(full_path: str) -> FileResponse:
-            candidate = (mobile_dist / full_path).resolve()
-            if full_path and candidate.is_file() and str(candidate).startswith(str(mobile_dist.resolve())):
+            candidate = (dist_root / full_path).resolve()
+            if full_path and candidate.is_file() and candidate.is_relative_to(dist_root):
                 return FileResponse(candidate)
-            return FileResponse(mobile_dist / "index.html")
+            return FileResponse(dist_root / "index.html")
 
     return app
 

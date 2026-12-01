@@ -111,13 +111,74 @@ def test_phase8_security_headers_dpapi_rate_limit_tunnel_and_heartbeat(
         blocked = client.post("/api/sessions/s1/cancel", headers=headers)
         assert blocked.status_code == 429
 
-        # 4. WebSocket 20s heartbeat ping -> pong
-        with client.websocket_connect(f"/ws?device_id={dev_id}&token={dev_tok}") as ws:
+        # 4. WebSocket first-frame auth + 20s heartbeat ping -> pong + bool seq rejected
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": dev_id, "token": dev_tok})
             welcome = ws.receive_json()
             assert welcome["type"] == "connection_status"
             ws.send_json({"type": "ping"})
             pong = ws.receive_json()
             assert pong["type"] == "pong"
+            ws.send_json(
+                {
+                    "type": "connection_status",
+                    "seq": True,
+                    "timestamp": "2026-12-01T00:00:00Z",
+                    "device_id": dev_id,
+                    "payload": {},
+                    "sig": "x",
+                }
+            )
+            bad_seq = ws.receive_json()
+            assert bad_seq["payload"]["error"] == "malformed_envelope"
+
+        # 5. Proxy headers on localhost-only management routes must be rejected (SEC-01)
+        assert client.get("/pair", headers={"X-Forwarded-For": "100.64.0.99"}).status_code == 403
+        assert client.post("/api/pair/challenge", headers={"Tailscale-User-Login": "user@example.com"}).status_code == 403
+
+        # 6. Non-P256 EC curve rejected (SEC-08)
+        p384 = ec.generate_private_key(ec.SECP384R1())
+        p384_b64 = b64url_encode(
+            p384.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        ch = client.post("/api/pair/challenge").json()
+        bad_curve = client.post(
+            "/api/pair/complete",
+            json={
+                "challenge_id": ch["challenge_id"],
+                "pairing_secret": ch["pairing_secret"],
+                "device_name": "<script>alert(1)</script>",
+                "public_key": p384_b64,
+            },
+        )
+        assert bad_curve.status_code == 400
+
+        # 7. Stored XSS escaping in /pair (SEC-02)
+        p256 = ec.generate_private_key(ec.SECP256R1())
+        p256_b64 = b64url_encode(
+            p256.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        paired_xss = client.post(
+            "/api/pair/complete",
+            json={
+                "challenge_id": ch["challenge_id"],
+                "pairing_secret": ch["pairing_secret"],
+                "device_name": "<script>alert(1)</script>",
+                "public_key": p256_b64,
+            },
+        )
+        assert paired_xss.status_code == 200
+        pair_html = client.get("/pair")
+        assert pair_html.status_code == 200
+        assert "<script>alert(1)</script>" not in pair_html.text
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in pair_html.text
+        assert "content-security-policy" in pair_html.headers
 
 
 def test_tailscale_serve_and_direct_detection(monkeypatch) -> None:

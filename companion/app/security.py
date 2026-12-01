@@ -58,7 +58,11 @@ def parse_public_key(public_key_b64: str) -> ec.EllipticCurvePublicKey | ed25519
     """Parse base64url SPKI DER public key (ECDSA P-256 or Ed25519)."""
     der_bytes = b64url_decode(public_key_b64)
     key = serialization.load_der_public_key(der_bytes)
-    if isinstance(key, (ec.EllipticCurvePublicKey, ed25519.Ed25519PublicKey)):
+    if isinstance(key, ec.EllipticCurvePublicKey):
+        if not isinstance(key.curve, ec.SECP256R1):
+            raise ValueError("Device ECDSA public key must use P-256 (SECP256R1).")
+        return key
+    if isinstance(key, ed25519.Ed25519PublicKey):
         return key
     raise ValueError("Unsupported public key algorithm; expected ECDSA P-256 or Ed25519")
 

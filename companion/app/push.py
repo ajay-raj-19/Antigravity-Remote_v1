@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import time
 from typing import Any
@@ -17,6 +19,33 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 import httpx
 
 from .secrets_store import protect_secret, unprotect_secret
+
+ALLOWED_PUSH_SUFFIXES = (
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+    ".push.apple.com",
+    ".notify.windows.com",
+)
+
+
+def validate_push_endpoint(endpoint: str) -> None:
+    """Validate that a Web Push subscription endpoint is HTTPS on an allowlisted public push host."""
+    parsed = urlparse(endpoint.strip())
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Push endpoint must use HTTPS.")
+    host = parsed.hostname.lower()
+    if not any(host == s or (s.startswith(".") and host.endswith(s)) for s in ALLOWED_PUSH_SUFFIXES):
+        raise ValueError("Unsupported Web Push host.")
+    try:
+        addr_infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as err:
+        raise ValueError(f"Push endpoint host resolution failed: {err}") from err
+    if not addr_infos:
+        raise ValueError("Push endpoint host did not resolve.")
+    for info in addr_infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            raise ValueError("Push endpoint resolves to a non-public IP.")
 
 
 def _b64u_encode(data: bytes) -> str:
@@ -49,21 +78,21 @@ class VapidPushManager:
 
     def _load_or_create_keys(self) -> tuple[ec.EllipticCurvePrivateKey, str]:
         if self.key_path.is_file():
-            try:
-                data = json.loads(self.key_path.read_text(encoding="utf-8"))
-                raw_pem = data.get("private_pem_protected") or data.get("private_pem")
-                priv_pem = unprotect_secret(raw_pem)
-                priv = serialization.load_pem_private_key(
-                    priv_pem.encode("utf-8"), password=None
-                )
-                if isinstance(priv, ec.EllipticCurvePrivateKey):
-                    pub_bytes = priv.public_key().public_bytes(
-                        serialization.Encoding.X962,
-                        serialization.PublicFormat.UncompressedPoint,
-                    )
-                    return priv, _b64u_encode(pub_bytes)
-            except Exception:
-                pass
+            data = json.loads(self.key_path.read_text(encoding="utf-8"))
+            raw_pem = data.get("private_pem_protected") or data.get("private_pem")
+            if not raw_pem:
+                raise RuntimeError(f"VAPID key file {self.key_path} is missing private key data.")
+            priv_pem = unprotect_secret(raw_pem)
+            priv = serialization.load_pem_private_key(
+                priv_pem.encode("utf-8"), password=None
+            )
+            if not isinstance(priv, ec.EllipticCurvePrivateKey):
+                raise RuntimeError(f"VAPID key file {self.key_path} does not contain an EC private key.")
+            pub_bytes = priv.public_key().public_bytes(
+                serialization.Encoding.X962,
+                serialization.PublicFormat.UncompressedPoint,
+            )
+            return priv, _b64u_encode(pub_bytes)
 
         self.key_path.parent.mkdir(parents=True, exist_ok=True)
         priv = ec.generate_private_key(ec.SECP256R1())
@@ -115,6 +144,8 @@ class VapidPushManager:
     @staticmethod
     def encrypt_payload(p256dh_b64: str, auth_b64: str, plaintext: bytes) -> bytes:
         """Encrypt payload using RFC 8291 aes128gcm content coding."""
+        if len(plaintext) > 3800:
+            raise ValueError("Web Push payload exceeds single aes128gcm record limit.")
         ua_pub_bytes = _b64u_decode(p256dh_b64)
         auth_secret = _b64u_decode(auth_b64)
         ua_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub_bytes)
@@ -163,6 +194,7 @@ class VapidPushManager:
             return {"status": "invalid", "status_code": 0}
 
         try:
+            validate_push_endpoint(endpoint)
             body = self.encrypt_payload(
                 p256dh,
                 auth,
@@ -179,7 +211,7 @@ class VapidPushManager:
                 async with self._http_client_factory() as client:
                     resp = await client.post(endpoint, content=body, headers=headers, timeout=6.0)
             else:
-                async with httpx.AsyncClient(timeout=6.0) as client:
+                async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
                     resp = await client.post(endpoint, content=body, headers=headers)
 
             if resp.status_code in (404, 410):

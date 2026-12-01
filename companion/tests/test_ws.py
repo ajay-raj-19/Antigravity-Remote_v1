@@ -84,13 +84,15 @@ def test_qr_pairing_signed_ws_replay_and_revocation(tmp_path: Path) -> None:
         )
         assert reuse_res.status_code == 401
 
-        # 4. Unauthenticated WebSocket rejected
+        # 4. Unauthenticated WebSocket rejected (first-frame auth)
         with pytest.raises(Exception):
-            with client.websocket_connect("/ws?device_id=bad&token=bad"):
-                pass
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "auth", "device_id": "bad", "token": "bad"})
+                ws.receive_json()
 
         # 5. Authenticated WebSocket + signed message + replay + tamper checks
-        with client.websocket_connect(f"/ws?device_id={device_id}&token={token}") as ws:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "device_id": device_id, "token": token})
             hello = ws.receive_json()
             assert hello["type"] == "connection_status"
             assert hello["payload"]["authenticated_device_id"] == device_id
@@ -147,8 +149,9 @@ def test_qr_pairing_signed_ws_replay_and_revocation(tmp_path: Path) -> None:
         assert rev_res.json()["revoked"] is True
 
         with pytest.raises(Exception):
-            with client.websocket_connect(f"/ws?device_id={device_id}&token={token}"):
-                pass
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "auth", "device_id": device_id, "token": token})
+                ws.receive_json()
 
 
 def test_short_code_pairing_and_rate_limit(tmp_path: Path) -> None:
